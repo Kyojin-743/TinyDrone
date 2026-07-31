@@ -59,6 +59,7 @@
 #include "quaternion.h"
 #include "qmc5883p.h"
 #include "bme280.h"
+#include "dshot.h"
 
 #define DEBUG_SERIAL_PRINTING 1
 
@@ -99,6 +100,8 @@
 #define ARMING_REST_POS     128
 #define ARMING_ON_POS       150
 
+#define NRF_FLAG_BUTTON_0   0x01
+
 //-----------------------------------------------------------------------------
 // Structs and Enums
 //-----------------------------------------------------------------------------
@@ -115,17 +118,22 @@ typedef struct {
 
 #define MAX_NRF_PACKET_SIZE 32
 typedef struct {
-    int8_t ry, rx, ly, lx;
+    uint8_t ry, rx, ly, lx;
     uint8_t flags;
     uint8_t reserved[MAX_NRF_PACKET_SIZE - 5] ; //always 0
 } NRF_Packet;
 
+enum {
+    PITCH=0,        //RY
+    ROLL=1,         //RX
+    THROTTLE=2,     //LY
+    YAW=3           //LX
+};
 
 //-----------------------------------------------------------------------------
 // Globals
 //-----------------------------------------------------------------------------
 NRF_Packet g_packet = {};
-bool g_armed = false;
 
 //-----------------------------------------------------------------------------
 // (Private) Sub-Routine Prototypes
@@ -143,11 +151,11 @@ Vec3f sliding_window(Vec3f window[], Vec3f new_data, uint8_t size, uint8_t *wind
 Vec3f MARG_AHRS_update(Quaternion *q_est, const Vec3f *a, const Vec3f *g, const Vec3f *m, float dt_s);
 Vec3f IMU_AHRS_update(Quaternion *q_est, const Vec3f *a, const Vec3f *g, float dt_s);
 float pid_update(PidController *pid, float setpoint, float current, float dt);
+void getSetpoints(float mixed[4], const NRF_Packet *packet);
+void mix(uint16_t speeds[4], const float corrections[4]);
 int16_t joystick_2_pwm(uint8_t input);
-void arm_seq_update(uint8_t *arming_state, uint8_t *debounce, const NRF_Packet *pack);
-void calculate_pwms_from_corrections(uint16_t *pwm0, uint16_t *pwm1, uint16_t *pwm2, uint16_t *pwm3, float pitch_correction, float roll_correction, float yaw_correction, float throttle);
-void apply_pwms(uint16_t pwm0, uint16_t pwm1, uint16_t pwm2, uint16_t pwm3);
-void send_sequence_pwms(uint8_t state);
+void _arm_seq(void);
+void _disarm_seq(void);
 void MadgwickQuaternionUpdate(float q[4], float ax, float ay, float az, float gx, float gy, float gz, float mx, float my, float mz, float deltat);
 
 //-----------------------------------------------------------------------------
@@ -185,6 +193,8 @@ void task_ahrs_pid(void) {
                            {-0.00211106, 1.00552839, 0.00102497},
                            {-0.00102880, 0.00102497, 0.98906820}};
     float accel_b[3]    =  {0.02526037, 0.00277766, 0.01647459};
+    float setpoints[4] = {0}, corrections[4] = {0};
+    uint16_t speeds[4] = {0};
     Vec3f g_ofs = gyroOffsets();
     Vec3f window_a[WINDOW_SIZE] = {0};
     Vec3f window_g[WINDOW_SIZE] = {0};
@@ -193,52 +203,60 @@ void task_ahrs_pid(void) {
     float dt_marg_s = 0.0f;
     Quaternion q_est = {1.0f, 0.0f, 0.0f, 0.0f};
     PidController pitch_pid = {
-                               .kp=.5, .ki=.5, .kd=.5,
-                               .integral=0, .prev_diff=0,
-                               .min=-20, .max=20
+                               .kp=.5f, .ki=.5f, .kd=.5f,
+                               .integral=0.0f, .prev_diff=0.0f,
+                               .min=-10.0f, .max=10.0f
     };
     PidController roll_pid  = {
-                               .kp=.5, .ki=.5, .kd=.5,
-                               .integral=0, .prev_diff=0,
-                               .min=-20, .max=20
+                               .kp=.5f, .ki=.5f, .kd=.5f,
+                               .integral=0.0f, .prev_diff=0.0f,
+                               .min=-10.0f, .max=10.0f
     };
     PidController yaw_pid   = {
-                               .kp=.5, .ki=.5, .kd=.5,
-                               .integral=0, .prev_diff=0,
-                               .min=-20, .max=20
+                               .kp=.5f, .ki=.5f, .kd=.5f,
+                               .integral=0.0f, .prev_diff=0.0f,
+                               .min=-10.0f, .max=10.0f
     };
-//    PidController throttle_pid   = {
-//                                     .kp=.5, .ki=.5, .kd=.5,
-//                                     .integral=0, .prev_diff=0,
-//                                     .min=-20, .max=20
-//      };
-    uint16_t pwm0 = 0.0f, pwm1 = 0.0f, pwm2 = 0.0f, pwm3 = 0.0f;
 
     for(;;) {
         //Allow arming sequence to run, ignore mpu data
-        bool _armed;
+        bool _armed = false;
         NRF_Packet packet;
 
+        //===============
+        // Read controller msg
+        //===============
+
         atomic_read(&g_packet, &packet, sizeof(NRF_Packet));
-        atomic_read(&g_armed, &_armed, sizeof(bool));
+
+        //===============
+        // Arming-Block
+        //===============
 
         if(!_armed){
-            //convert joystick range to raw pwm cmp values
-            pwm0 = joystick_2_pwm(packet.ly);
-            apply_pwms(pwm0, pwm0, pwm0, pwm0); //Fake throttle input (all motors inc/dec at same time)
-
-            if(1){//Debug printing for serial viewing
-                char buffer[100];
-                putsUart0(SAVE_POS);
-                usprintf(buffer, "pckt: %d, %d, %d, %d\t\t\n", packet.lx, packet.ly, packet.rx, packet.ry);
-                putsUart0(buffer);
-                usprintf(buffer, "pwms: %d, %d, %d, %d\t\t\n", pwm0, pwm1, pwm2, pwm3);
-                putsUart0(buffer);
-                putsUart0(RETURN_2_POS);
+            //if button not pressed sleep
+            if(!(packet.flags & NRF_FLAG_BUTTON_0)) {
+                sleep(100);//idle
+                continue;//skip ahrs
             }
-            sleep(100);
-            continue;
+            //else send arming sequence and start ahrs and pid loops
+            _arm_seq();//tell esc to arm motors
+            _armed = true;
+            clearPinInterrupt(MPU6050_INT);
+            disablePinInterrupt(MPU6050_INT);//prevent from posting semaphores and accumulating
+        } else {//armed
+            if(packet.flags & NRF_FLAG_BUTTON_0) {
+                _disarm_seq();//tell esc to disarm motors
+                _armed = false;
+                clearPinInterrupt(MPU6050_INT);
+                enablePinInterrupt(MPU6050_INT);//allow mpu to signal data ready
+                continue;//was armed but now is not -> skip ahrs
+            }
         }
+
+        //===============
+        // Gather sensor data
+        //===============
 
         //Once armed => start reading sensors and motor control
         wait(semaphore_mpu_data_ready);
@@ -263,6 +281,11 @@ void task_ahrs_pid(void) {
             mag = sliding_window(window_m, mag, WINDOW_SIZE, &idx_m);
         }
 
+
+        //===============
+        // AHRS Step
+        //===============
+
         Vec3f euler = {0};
         float dt_s = deltaSeconds();
         dt_marg_s += dt_s;
@@ -279,20 +302,35 @@ void task_ahrs_pid(void) {
             //dt_s 'auto' zeros after function scope ends
         }
 
-        //Convert raw joystick input [-128]
-        float pitch_set     = ((float)-packet.ry) / 255.0f;
-        float roll_set      = ((float)packet.rx) / 255.0f;
-        float yaw_set       = ((float)packet.lx) / 255.0f;
-        float throttle_set  = 0;
+        //===============
+        // Map joystick to angles
+        //===============
+        //need to convert 0-255 joystick range to floating point angle range of -90, +90 degrees
+        // that coorespond to set-points which are in degrees
 
-        float pitch_correct = pid_update(&pitch_pid, pitch_set, euler.x, dt_s);
-        float roll_correct = pid_update(&roll_pid, roll_set, euler.y, dt_s);
-        float yaw_correct = pid_update(&yaw_pid, yaw_set, euler.z, dt_s);
+        getSetpoints(&packet, setpoints);
 
-        //Mixes correction + throttle into pwm signals
-        calculate_pwms_from_corrections(&pwm0, &pwm1, &pwm2, &pwm3, pitch_correct, roll_correct, yaw_correct, throttle_set);
-        apply_pwms(pwm0, pwm1, pwm2, pwm3);
+        //===============
+        // PID Step
+        //===============
+        //calculates the (arbitrary) magnitude and direction (+/-) of the correction needed
+        // in order to correct the difference between current attitude and set-point
 
+        float corrections[PITCH] = pid_update(&pitch_pid, setpoints[PITCH], euler.x, dt_s);
+        float corrections[ROLL] = pid_update(&roll_pid, setpoints[ROLL], euler.y, dt_s);
+        float corrections[YAW] = pid_update(&yaw_pid, setpoints[YAW], euler.z, dt_s);
+        float corrections[THROTTLE] = setpoints[THROTTLE];
+        //===============
+        // Mix
+        //===============
+        //map the correction values to motor speeds
+        mix(speeds, corrections);
+
+        //===============
+        // Send to ESC
+        //===============
+
+        setThrottles(pwms);
 
     }//END FOR LOOP
 }//END TASK
@@ -313,7 +351,6 @@ void task_receive_input(void) {
     uint8_t channel = 1;
     uint8_t *addr  = (uint8_t[]){0x11,0x22,0x33,0x44,0x55};
     NRF_Packet pack = {0};
-    uint8_t _arming_state = ARM_STATE_UNARMED, debounce_count = 0;
 
     nrfSetRxMode(channel, addr);
 
@@ -322,24 +359,7 @@ void task_receive_input(void) {
         lock(mutex_bus_spi);
         nrfQuickRxMode();
         nrfReadRxPayload((uint8_t*)&pack);
-
-        //handle arming
-        arm_seq_update(&_arming_state, &debounce_count, &pack);
-        if (_arming_state == ARM_STATE_ARMED)
-            atomic_write(&g_armed, (bool[]){true}, sizeof(bool));
-        else
-            atomic_write(&g_armed, (bool[]){false}, sizeof(bool));
-
         atomic_write(&g_packet, &pack, sizeof(NRF_Packet));
-
-        if(0){//Debug printing for serial viewing
-            char buffer[100];
-            putsUart0(SAVE_POS);
-            usprintf(buffer, "pckt: %d, %d, %d, %d\t\t\n", pack.lx, pack.ly, pack.rx, pack.ry);
-            putsUart0(buffer);
-            putsUart0(RETURN_2_POS);
-        }
-
         unlock(mutex_bus_spi);
     }
 }
@@ -390,7 +410,7 @@ void gpioBIsr(void) {
 
 void gpioEIsr(void) {
     if(isPinInterrupt(MPU6050_INT)) {
-        if(g_armed) _postSemaphore(semaphore_mpu_data_ready);
+        _postSemaphore(semaphore_mpu_data_ready);
         clearPinInterrupt(MPU6050_INT);
     }
 }
@@ -435,9 +455,6 @@ void initTaskHw(void) {
 
     selectPinInterruptRisingEdge(MPU6050_INT);
     selectPinInterruptFallingEdge(NRF24L01_INT);
-
-    enablePinInterrupt(MPU6050_INT);
-    enablePinInterrupt(NRF24L01_INT);
 
     //Stopwatch
     SYSCTL_RCGCWTIMER_R |= SYSCTL_RCGCWTIMER_R3;
@@ -503,6 +520,7 @@ void initTaskHw(void) {
     qmc_init();
     initBme280();
     nrfInit();
+    initDshot();
 }
 
 float minf(float a, float b) {
@@ -565,6 +583,49 @@ Vec3f sliding_window(Vec3f window[], Vec3f new_data, uint8_t size, uint8_t *wind
     v.z /= (float)size;
     return v;
 }
+
+//converts pitch roll yaw joysticks [-128,127] to [-90,90] (degrees)
+//converts throttle from [-128,127] to [0,100]
+void getSetpoints(float mixed[4], const NRF_Packet *packet) {
+    uint8_t i;
+    int8_t *raws = &(packet->ry);
+    for(i = 0; i < 3; ++i) { mixed[i] = (((float)raws[0] + 128.0f) * 180.0f / 255.0f) - 90.0f; }
+    mixed[3] = (((float)raws[0] + 128.0f) * 20.0f / 255.0f);
+}
+
+//takes in the correction values and maps them to motor speeds
+#define CORRECTION_GAIN 1.0f
+void mix(uint16_t speeds[4], const float corrections[4]) {
+    // Motor mixing:
+    /*
+    *         Front
+    *
+    *  (M0)           (M1)
+    *      O          O
+    *       \        /
+    *        +------+
+    *        |  /\  |
+    *        |  ||  |
+    *        +------+
+    *       /        \
+    *      O          O
+    *  (M2)           (M3)
+    *
+    *          Back
+    *
+    *          LEFT                       RIGHT
+    *
+    *        Throttle+                    Pitch-
+    *           ^                           ^
+    *           |                           |
+    * Yaw-  < --O-- > Yaw +       Roll- < --O-- > Roll+
+    *           |                           |
+    *           v                           v
+    */
+
+
+}
+#undef CORRECTION_GAIN
 
 #define M_BETA   .02f
 #define RAD2DEG  57.2957795131f
@@ -700,113 +761,19 @@ float pid_update(PidController *pid, float setpoint, float current, float dt) {
     return clampf(p + i + d, pid->min, pid->max);
 }
 
-int16_t joystick_2_pwm(uint8_t input) {
-    float pre = ((float)input) / 255 * 1023;
-    return (int16_t) clampf(pre, 0, 1023);
-}
-
-void arm_seq_update(uint8_t *arming_state, uint8_t *debounce, const NRF_Packet *pack) {
-    switch(*arming_state) {
-
-
-    //Wait for joystick to go to down position for x debounce counts
-    case ARM_STATE_UNARMED: {
-        // needs to be in down position continuously to advance state
-        if(pack->ly == ARMING_OFF_POS) (*debounce)++;
-        else *debounce = 0;
-
-        //Once reached -> advance state ; else stay
-        if(*debounce == ARMING_DEBOUNCE) {
-            *arming_state = ARM_STATE_ARMING;
-            *debounce = 0;
-        }
-        else *arming_state = ARM_STATE_UNARMED;
-    } break;
-
-
-    //Wait for joystick to go to above resting position for y debounce counts
-    case ARM_STATE_ARMING: {
-        // needs to be in up position continuously to advance state
-        if(pack->ly > ARMING_ON_POS) (*debounce)++;
-        else *debounce = 0;
-
-        //Once reached -> advance state ; else stay
-        if(*debounce == ARMED_DEBOUNCE) {*arming_state = ARM_STATE_ARMED; *debounce = 0; }
-        else *arming_state = ARM_STATE_ARMING;
-    } break;
-
-
-    //Wait for joystick to be at rest for z debounce counts
-    case ARM_STATE_ARMED: {
-        // needs to be in middle(0) position continuously to advance state
-        if(pack->ly <= ARMING_REST_POS) (*debounce)++;
-        else *debounce = 0;
-
-        //Once reached -> advance state ; else stay
-        if(*debounce == UNARMED_DEBOUNCE) {*arming_state = ARM_STATE_UNARMED; *debounce = 0; }
-        else *arming_state = ARM_STATE_ARMED;
-    } break;
-    default: { *arming_state = ARM_STATE_UNARMED; }
+void _arm_seq(void) {
+    const uint16_t zeros[4] = {0,0,0,0};
+    uint16_t i;
+    for(i = 0; i < 500; ++i) {
+        setThrottles(zeros);
+        sleep(2);   //2ms
     }
 }
 
-#define CORRECTION_GAIN  1.0f
-void calculate_pwms_from_corrections(uint16_t *pwm0, uint16_t *pwm1, uint16_t *pwm2, uint16_t *pwm3,
-                                     float pitch_correction, float roll_correction, float yaw_correction, float throttle) {
-    float adj_p = pitch_correction * CORRECTION_GAIN;
-    float adj_r = roll_correction  * CORRECTION_GAIN;
-    float adj_y = yaw_correction   * CORRECTION_GAIN;
-
-    // Base throttle (ensure within [0, 1023])
-    float base = clampf(throttle, 0, 1023);
-
-    // Motor mixing:
-    /*
-    *         Front
-    *
-    *  (PWM0)        (PWM1)
-    *      O          O
-    *       \        /
-    *        +------+
-    *        |  /\  |
-    *        |  ||  |
-    *        +------+
-    *       /        \
-    *      O          O
-    *  (PWM2)        (PWM3)
-    *
-    *          Back
-    *
-    *          LEFT                       RIGHT
-    *
-    *        Throttle+                    Pitch-
-    *           ^                           ^
-    *           |                           |
-    * Yaw-  < --O-- > Yaw +       Roll- < --O-- > Roll+
-    *           |                           |
-    *           v                           v
-    *        Throttle-                    Pitch+
-    */
-    float p0 = base + adj_p + adj_r + adj_y;
-    float p1 = base + adj_p - adj_r - adj_y;
-    float p2 = base - adj_p + adj_r - adj_y;
-    float p3 = base - adj_p - adj_r + adj_y;
-
-    *pwm0 = (uint16_t) clampf(p0, 0, 1023);
-    *pwm1 = (uint16_t) clampf(p1, 0, 1023);
-    *pwm2 = (uint16_t) clampf(p2, 0, 1023);
-    *pwm3 = (uint16_t) clampf(p3, 0, 1023);
-}
-
-void apply_pwms(uint16_t pwm0, uint16_t pwm1, uint16_t pwm2, uint16_t pwm3) {
-    //MOTOR_FRONT_LEFT    PC4 M0PWM6 : M0 PWM3 GENA
-    //MOTOR_FRONT_RIGHT   PC5 M0PWM7 : M0 PWM3 GENB
-    //MOTOR_BACK_LEFT     PD0 M1PWM0 : M0 PWM0 GENA
-    //MOTOR_BACK_RIGHT    PD1 M1PWM1 : M0 PWM0 GENB
-    PWM0_3_CMPA_R = pwm0;
-    PWM0_3_CMPB_R = pwm1;
-    PWM1_0_CMPA_R = pwm2;
-    PWM1_0_CMPB_R = pwm3;
+void _disarm_seq(void) {
+    const uint16_t zeros[4] = {0,0,0,0};
+    setThrottles(zeros);
+    sleep(500);
 }
 
 
