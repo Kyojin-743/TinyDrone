@@ -102,7 +102,7 @@ void nrfWriteReg(uint8_t reg, uint8_t data)
 }
 
 // Write multiple bytes to a register
-void nrfWriteRegMultBytes(uint8_t reg, uint8_t *data, uint8_t size) {
+void nrfWriteRegMultBytes(uint8_t reg, const uint8_t *data, uint8_t size) {
     uint8_t i;
     nrfCsnEnable();
     writeSpi2Data(WRITE_REG | (reg & 0x1F));
@@ -167,58 +167,45 @@ void nrfReadRxPayload(uint8_t *data) {
 }
 
 // Set up NRF24L01 in Transmit Mode
-void nrfSetTxMode(uint8_t channel, uint8_t *txAdd) {
+void nrfConfigureTx(uint8_t channel, const uint8_t *txAdd) {
     setPinValue(CE, 0);
-
     nrfWriteReg(RF_CH, channel);                            // Set frequency channel
-
     nrfWriteRegMultBytes(TX_ADDR, txAdd, MAX_ADD_LEN);      // Set Tx Address
-
-    nrfWriteReg(CONFIG, PWR_UP);                            // Power up device in Tx mode
-
 }
 
 // Set up NRF24L01 in Receiving Mode
-void nrfSetRxMode(uint8_t channel, uint8_t *rxAdd) {
+void nrfConfigureRx(uint8_t channel, const uint8_t *rxAdd) {
     setPinValue(CE, 0);
-
     nrfWriteReg(RF_CH, channel);
-
     nrfWriteReg(EN_RXADDR, ERX_P0);                         // Enable Rx address on pipe 2
-
     nrfWriteRegMultBytes(RX_ADDR_P0, rxAdd, MAX_ADD_LEN);   // Rx address on pipe 2 same as Tx address
-
     nrfWriteReg(RX_PW_P0, MAX_PAY_LEN);                     // Set Payload size of 32 bytes on pipe 2
-
-    nrfWriteReg(CONFIG, (PWR_UP | PRIM_RX));                // Power up device in Rx mode
-
-    setPinValue(CE, 1);
-
-    waitMicrosecond(130);
 }
 
 // Assumes the nrf has perviosly been setup for rx
 //  and the registers still hold necessary values
-void nrfQuickRxMode(void) {
-    nrfWriteReg(CONFIG, (PWR_UP | PRIM_RX));                // Power up device in Rx mode
-
+void nrfSetRxMode(void) {
+    setPinValue(CE, 0);
+    nrfWriteReg(CONFIG, (PWR_UP | PRIM_RX));
     setPinValue(CE, 1);
+}
 
-    waitMicrosecond(130);
+void nrfSetTxMode(void) {
+    setPinValue(CE, 0);
+    nrfWriteReg(CONFIG, PWR_UP);
 }
 
 void nrfInit() {
-    nrfCsnDisable();
     setPinValue(CE, 0);
 
     // Basic Module Configuration
-    nrfWriteReg(CONFIG, PWR_DWN_NO_CONFIG);             // Power down & clear register
+    nrfWriteReg(CONFIG, PWR_DWN_NO_CONFIG | CRCO );     // Power down & clear register
     nrfWriteReg(EN_AA, ENNA_DISBL_AA);                  // No Auto Acknowledgment on any pipe
     nrfWriteReg(EN_RXADDR, ERX_DISBL_PIPES);            // No RX addressed enabled on any pipe
     nrfWriteReg(SETUP_AW, AW_5_BYTES);                  // Address width of 5-bytes
     nrfWriteReg(SETUP_RETR, RETR_DISABLED);             // No auto-retransmisison
     nrfWriteReg(RF_CH, RF_DFLT_CH);                     // Default ch.2
-    nrfWriteReg(RF_SETUP, RF_LNA_HCUR);                // Default 0dBm & 1Mbps
+    nrfWriteReg(RF_SETUP, RF_LNA_HCUR);                 // Default 0dBm & 1Mbps
     nrfWriteReg(STATUS, CLEAR_STATUS_INTS);             // Clear status Interrupts if any
 
     nrfWriteCommand(FLUSH_RX);                          // Flush RX
@@ -229,7 +216,7 @@ void nrfInit() {
 
 void nrfReset(void) {
     // Basic Module Configuration
-    nrfWriteReg(CONFIG, PWR_DWN_NO_CONFIG);             // Power down & clear register
+    nrfWriteReg(CONFIG, PWR_DWN_NO_CONFIG | CRCO );     // Power down & clear register
     nrfWriteReg(EN_AA, ENNA_DISBL_AA);                  // No Auto Acknowledgment on any pipe
     nrfWriteReg(EN_RXADDR, ERX_DISBL_PIPES);            // No RX addressed enabled on any pipe
     nrfWriteReg(SETUP_AW, AW_5_BYTES);                  // Address width of 5-bytes

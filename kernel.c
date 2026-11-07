@@ -23,6 +23,8 @@
 #include "tasks.h"
 #include "nvic.h"
 
+extern void setThrottles(const uint16_t throttles[4]);
+
 //-----------------------------------------------------------------------------
 // RTOS Defines and Kernel Variables
 //-----------------------------------------------------------------------------
@@ -94,6 +96,10 @@ struct _tcb
 #define SVC_MALLOC          0x9     //Allows a task to request more memorys
 #define SVC_ATOMIC_READ     0xA     //Allows a task to read n bytes from global memory
 #define SVC_ATOMIC_WRITE    0xB     //Allows a task to write n bytes from global memory
+
+#define SVC_THROTTLE        0xC
+
+#define SVC_LOG             0xD
 
 #define SYSTICK_TIME        80e3
 
@@ -180,7 +186,7 @@ void startRtos(void)
     enableNvicInterrupt(INT_GPIOE);
     enableNvicInterrupt(INT_GPIOB);
     setTMPL();
-    WTIMER0_CTL_R |= TIMER_CTL_TAEN;
+//    WTIMER0_CTL_R |= TIMER_CTL_TAEN;
     idle();
 }
 
@@ -258,6 +264,9 @@ void svCallIsr(void) {
     uint8_t *PC = (uint8_t*)*(getPsp() + 6);
     uint8_t svcNumber = *(PC - 2);
 
+    volatile static float dt_log[64] = {0};
+    static uint8_t cnter = 0;
+
     switch(svcNumber) {
     case(SVC_START): {
         taskCurrent = rtosScheduler();
@@ -298,6 +307,13 @@ void svCallIsr(void) {
         addSramAccessWindow((uint64_t*)tcb[taskCurrent].srd, addr, sizeBytes);
         *getPsp() = (uint32_t)addr;
     } break;
+    case(SVC_THROTTLE): {
+        setThrottles((uint16_t*)*getPsp());
+    } break;
+    case(SVC_LOG): {
+        float dt = *((float*)getPsp());
+        dt_log[cnter++ & 0x3F] = dt;
+    } break;
     }
 }
 
@@ -331,6 +347,14 @@ void atomic_read(void*src, void* dst, uint32_t size) {
 
 void atomic_write(void* dst, void* src, uint32_t size) {
     __asm(" SVC #0xB");
+}
+
+//======================================================
+// Custom Drone Service Calls
+//======================================================
+
+void svcThrottle(const uint16_t speeds[4]) {
+    __asm(" SVC #0xC");
 }
 
 uint8_t getTaskCurrent() {

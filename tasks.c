@@ -59,7 +59,10 @@
 #include "quaternion.h"
 #include "qmc5883p.h"
 #include "bme280.h"
+
+//Drone Libraries
 #include "dshot.h"
+#include "wireless.h"
 
 #define DEBUG_SERIAL_PRINTING 1
 
@@ -75,16 +78,16 @@
 //#define SSI2RX  PORTB,6     // Receive
 //#define SSI2TX  PORTB,7     // Transmit
 
-#define MOTOR_FRONT_LEFT    PORTC,4 //M0PWM6 : M0 PWM3 GENA
-#define MOTOR_FRONT_RIGHT   PORTC,5 //M0PWM7 : M0 PWM3 GENB
-#define MOTOR_BACK_LEFT     PORTD,0 //M1PWM0 : M0 PWM0 GENA
-#define MOTOR_BACK_RIGHT    PORTD,1 //M1PWM1 : M0 PWM0 GENB
+#define MOTOR_FRONT_LEFT    PORTC,4 //M0PWM6 : M0 PWM3 GENA 1
+#define MOTOR_FRONT_RIGHT   PORTC,5 //M0PWM7 : M0 PWM3 GENB 2
+#define MOTOR_BACK_LEFT     PORTD,0 //M1PWM0 : M0 PWM0 GENA 3
+#define MOTOR_BACK_RIGHT    PORTD,1 //M1PWM1 : M0 PWM0 GENB 4
 
 #define MPU6050_INT     PORTE,4
 
 #define RED_LED         PORTF,1
 #define BLUE_LED        PORTF,2
-//#define HEARTBEAT PORTF,3
+#define HEARTBEAT       PORTF,3
 
 #define ARM_STATE_UNARMED   0
 #define ARM_STATE_ARMING    1
@@ -100,7 +103,15 @@
 #define ARMING_REST_POS     128
 #define ARMING_ON_POS       150
 
-#define NRF_FLAG_BUTTON_0   0x01
+#define PID_INT_MIN         -50
+#define PID_INT_MAX         50
+
+#define CORRECTION_GAIN     0.5f
+#define CORRECTION_MIN      -100
+#define CORRECTION_MAX      100
+
+#define LINEAR_REMAP(x,min_a,max_a,min_b,max_b) \
+    ( ((x) - (min_a)) * ((max_b) - (min_b)) / ((max_a)-(min_a)) + (min_b) )
 
 //-----------------------------------------------------------------------------
 // Structs and Enums
@@ -116,24 +127,10 @@ typedef struct {
     float min, max;
 } PidController;
 
-#define MAX_NRF_PACKET_SIZE 32
-typedef struct {
-    uint8_t ry, rx, ly, lx;
-    uint8_t flags;
-    uint8_t reserved[MAX_NRF_PACKET_SIZE - 5] ; //always 0
-} NRF_Packet;
-
-enum {
-    PITCH=0,        //RY
-    ROLL=1,         //RX
-    THROTTLE=2,     //LY
-    YAW=3           //LX
-};
-
 //-----------------------------------------------------------------------------
 // Globals
 //-----------------------------------------------------------------------------
-NRF_Packet g_packet = {};
+NRF_Packet g_packet = {0};
 
 //-----------------------------------------------------------------------------
 // (Private) Sub-Routine Prototypes
@@ -151,13 +148,19 @@ Vec3f sliding_window(Vec3f window[], Vec3f new_data, uint8_t size, uint8_t *wind
 Vec3f MARG_AHRS_update(Quaternion *q_est, const Vec3f *a, const Vec3f *g, const Vec3f *m, float dt_s);
 Vec3f IMU_AHRS_update(Quaternion *q_est, const Vec3f *a, const Vec3f *g, float dt_s);
 float pid_update(PidController *pid, float setpoint, float current, float dt);
-void getSetpoints(float mixed[4], const NRF_Packet *packet);
+void getSetpoints(float setpoints[4], const NRF_Packet *packet);
 void mix(uint16_t speeds[4], const float corrections[4]);
 int16_t joystick_2_pwm(uint8_t input);
 void _arm_seq(void);
 void _disarm_seq(void);
 void MadgwickQuaternionUpdate(float q[4], float ax, float ay, float az, float gx, float gy, float gz, float mx, float my, float mz, float deltat);
 
+void log_delta(float dt) {
+    __asm(" SVC #0xD");
+}
+
+
+extern void svcThrottle(const uint16_t speeds[4]);
 //-----------------------------------------------------------------------------
 // Tasks
 //-----------------------------------------------------------------------------
@@ -203,53 +206,68 @@ void task_ahrs_pid(void) {
     float dt_marg_s = 0.0f;
     Quaternion q_est = {1.0f, 0.0f, 0.0f, 0.0f};
     PidController pitch_pid = {
-                               .kp=.5f, .ki=.5f, .kd=.5f,
+                               .kp=.5f, .ki=.5f, .kd=.05f,
                                .integral=0.0f, .prev_diff=0.0f,
-                               .min=-10.0f, .max=10.0f
     };
     PidController roll_pid  = {
-                               .kp=.5f, .ki=.5f, .kd=.5f,
+                               .kp=.5f, .ki=.5f, .kd=.05f,
                                .integral=0.0f, .prev_diff=0.0f,
-                               .min=-10.0f, .max=10.0f
     };
     PidController yaw_pid   = {
-                               .kp=.5f, .ki=.5f, .kd=.5f,
+                               .kp=.5f, .ki=.5f, .kd=.05f,
                                .integral=0.0f, .prev_diff=0.0f,
-                               .min=-10.0f, .max=10.0f
     };
+    Vec3f euler = {0};
+    Vec3f gyro = {0};
+
+    bool _armed = false;
 
     for(;;) {
-        //Allow arming sequence to run, ignore mpu data
-        bool _armed = false;
-        NRF_Packet packet;
-
         //===============
         // Read controller msg
         //===============
 
+        NRF_Packet packet = {0};
+        NRF_Packet last_valid;
         atomic_read(&g_packet, &packet, sizeof(NRF_Packet));
 
         //===============
         // Arming-Block
         //===============
 
-        if(!_armed){
+        bool valid_packet = validate(&packet);
+
+        if(valid_packet) {
+            last_valid = packet;
+            char buffer[50];
+            usprintf(buffer, "P:%5d|R:%5d|Y:%5d|T:%5d|Z:%5d|F:%5d|C:%5d\n",
+                     packet.pitch, packet.roll, packet.yaw, packet.throttle, packet.zero, packet.flags, packet.crc);
+            putsUart0(buffer);
+        }
+
+        if(!_armed){    //PROFILE: on idle route 1135 clks (~14us)
+            setPinValue(BLUE_LED, 1);
             //if button not pressed sleep
-            if(!(packet.flags & NRF_FLAG_BUTTON_0)) {
-                sleep(100);//idle
+            if(!(packet.flags & WIRELESS_FLAG_BUTTON_0 && valid_packet)) {
+                sleep(50);//idle
                 continue;//skip ahrs
-            }
-            //else send arming sequence and start ahrs and pid loops
+            }//PROFILE: arming seq + following 2707 clks (~33us)
             _arm_seq();//tell esc to arm motors
             _armed = true;
+            pitch_pid.integral = 0.0f; pitch_pid.prev_diff = euler.x;
+            roll_pid.integral  = 0.0f; roll_pid.prev_diff  = euler.y;
+            yaw_pid.integral   = 0.0f; yaw_pid.prev_diff   = gyro.z;
+            //else send arming sequence and start ahrs and pid loops
+            mpu_read();//clear interrupts on mpu side
             clearPinInterrupt(MPU6050_INT);
-            disablePinInterrupt(MPU6050_INT);//prevent from posting semaphores and accumulating
+            enablePinInterrupt(MPU6050_INT);//allow mpu to signal data ready
         } else {//armed
-            if(packet.flags & NRF_FLAG_BUTTON_0) {
+            setPinValue(BLUE_LED, 0);
+            if(packet.flags & WIRELESS_FLAG_BUTTON_0 && valid_packet) {
                 _disarm_seq();//tell esc to disarm motors
                 _armed = false;
                 clearPinInterrupt(MPU6050_INT);
-                enablePinInterrupt(MPU6050_INT);//allow mpu to signal data ready
+                disablePinInterrupt(MPU6050_INT);//prevent from posting semaphores and accumulating
                 continue;//was armed but now is not -> skip ahrs
             }
         }
@@ -263,9 +281,9 @@ void task_ahrs_pid(void) {
         uint8_t data = readI2c1Register(QMC5883P_ADDR, QMC5883P_STAT_R);
 
         //Read MPU
-        MpuData mpu = mpu_read();
+        MpuData mpu = mpu_read();//21000 clks
         Vec3f accel = (Vec3f){mpu.a.x, mpu.a.y, mpu.a.z};
-        Vec3f gyro  = (Vec3f){mpu.g.x - g_ofs.x, mpu.g.y - g_ofs.y, -(mpu.g.z - g_ofs.z)};
+        gyro  = (Vec3f){mpu.g.x - g_ofs.x, mpu.g.y - g_ofs.y, -(mpu.g.z - g_ofs.z)};
         Vec3f mag = {0};
         accel = correct(accel, accel_A, accel_b);
         accel = sliding_window(window_a, accel, WINDOW_SIZE, &idx_a);
@@ -273,7 +291,7 @@ void task_ahrs_pid(void) {
 
         //if MAG ready -> read it
         if(data & QMC5883P_STAT_DRDY) {
-            mag = qmc_read();
+            mag = qmc_read();//20000 clks
             float t = mag.x;
             mag.x = mag.y;
             mag.y = -t;
@@ -281,23 +299,22 @@ void task_ahrs_pid(void) {
             mag = sliding_window(window_m, mag, WINDOW_SIZE, &idx_m);
         }
 
-
         //===============
         // AHRS Step
         //===============
 
-        Vec3f euler = {0};
         float dt_s = deltaSeconds();
+        log_delta(dt_s);
         dt_marg_s += dt_s;
         //Run the Full 9DOF MARG AHRS Update
         if(data & QMC5883P_STAT_DRDY && !(data & QMC5883P_STAT_OVFL)) {
-            setPinValue(BLUE_LED, 1);
-            euler = MARG_AHRS_update(&q_est, &accel, &gyro, &mag, dt_marg_s);
+            setPinValue(RED_LED, 1);
+            euler = MARG_AHRS_update(&q_est, &accel, &gyro, &mag, dt_marg_s); // ~3000 clks (func alone)
             dt_marg_s = 0;
         }
         //Run the Partial 6DOF IMU AHRS Update
         else {
-            setPinValue(BLUE_LED, 0);
+            setPinValue(RED_LED, 0);
             euler = IMU_AHRS_update(&q_est, &accel, &gyro, dt_s);
             //dt_s 'auto' zeros after function scope ends
         }
@@ -307,8 +324,7 @@ void task_ahrs_pid(void) {
         //===============
         //need to convert 0-255 joystick range to floating point angle range of -90, +90 degrees
         // that coorespond to set-points which are in degrees
-
-        getSetpoints(&packet, setpoints);
+        getSetpoints(setpoints, &last_valid);
 
         //===============
         // PID Step
@@ -316,10 +332,12 @@ void task_ahrs_pid(void) {
         //calculates the (arbitrary) magnitude and direction (+/-) of the correction needed
         // in order to correct the difference between current attitude and set-point
 
-        float corrections[PITCH] = pid_update(&pitch_pid, setpoints[PITCH], euler.x, dt_s);
-        float corrections[ROLL] = pid_update(&roll_pid, setpoints[ROLL], euler.y, dt_s);
-        float corrections[YAW] = pid_update(&yaw_pid, setpoints[YAW], euler.z, dt_s);
-        float corrections[THROTTLE] = setpoints[THROTTLE];
+        //each pid update ~1000 clks
+        corrections[PITCH] = pid_update(&pitch_pid, setpoints[PITCH], euler.x, dt_s);   //target orientation
+        corrections[ROLL] = pid_update(&roll_pid, setpoints[ROLL], euler.y, dt_s);      //target orientation
+        corrections[YAW] = pid_update(&yaw_pid, setpoints[YAW], gyro.z, dt_s);          //target rate
+        corrections[THROTTLE] = setpoints[THROTTLE];                                    //setpoint final
+
         //===============
         // Mix
         //===============
@@ -330,14 +348,14 @@ void task_ahrs_pid(void) {
         // Send to ESC
         //===============
 
-        setThrottles(pwms);
+        svcThrottle(speeds);//3000 clks
 
-    }//END FOR LOOP
+    }//END FOR LOOP     //PROFILE: from wait data received (marg loop route) = ~50000clks (625us)
 }//END TASK
 
 
 /* ============================================================================
- * RC INPUT             (50hz)          (Priority: 2)
+ * RC INPUT             (50hz)          (Priority: 1)
  * ============================================================================
  *  Description: Receive Controller Input update PID setpoints
  *
@@ -347,47 +365,49 @@ void task_ahrs_pid(void) {
  *
  * */
 void task_receive_input(void) {
-    //Variables defined before main loop are inherently 'static'
-    uint8_t channel = 1;
-    uint8_t *addr  = (uint8_t[]){0x11,0x22,0x33,0x44,0x55};
     NRF_Packet pack = {0};
 
-    nrfSetRxMode(channel, addr);
-
     for(;;) {
-        sleep(200);
+        sleep(10); //PROFILE: 64148 clks (~800us)
         lock(mutex_bus_spi);
-        nrfQuickRxMode();
+        nrfSetRxMode();
+        togglePinValue(HEARTBEAT);  //900
+        uint8_t status = nrfReadReg(STATUS); //700
+        nrfWriteReg(STATUS, CLEAR_STATUS_INTS);
+        if(status == 0x4E) {
+            unlock(mutex_bus_spi);
+            continue;
+        }
+
         nrfReadRxPayload((uint8_t*)&pack);
+
+        //Valid? -> write to global, valid_packet = true
+        //Invalid? -> discard, dont valid_packet = false, flush nrf
         atomic_write(&g_packet, &pack, sizeof(NRF_Packet));
+
         unlock(mutex_bus_spi);
     }
 }
 
 
 /* ============================================================================
- * TELEMETRY            (1hz)           (Priority: 2)
+ * TELEMETRY            (1hz)           (Priority: 1)
  * ============================================================================
  *  Description: Transmit battery health telemetry
  *
  * */
 void task_send_telem(void) {
-    //Variables defined before main loop are inherently 'static'
-    uint8_t channel = 1;
-    uint8_t *addr  = (uint8_t[]){0x11,0x22,0x33,0x44,0x55};
-
     for(;;) {
         sleep(1000);
         lock(mutex_bus_spi);
-        nrfSetTxMode(channel, addr);
-
+        nrfSetTxMode();
         unlock(mutex_bus_spi);
     }
 }
 
 
 /* ============================================================================
- * IDLE                 (??hz)          (Priority: 7)
+ * IDLE                 (??hz)          (Priority: 2)
  * ============================================================================
 *  Description: Do nothing task
 *
@@ -419,7 +439,7 @@ void initTaskHw(void) {
 
     //COMM PROTOCOLS (uart0, sp1, i2c1)
     initUart0();
-    setUart0BaudRate(115200, 80e6);
+    setUart0BaudRate(921600, 80e6);
     initI2c1();
     initSpi2(USE_SS2_RX);
     setSpi2BaudRate(4e6, 80e6);
@@ -462,14 +482,14 @@ void initTaskHw(void) {
 
     WTIMER3_CTL_R  &= ~(TIMER_CTL_TAEN);
     WTIMER3_CFG_R   = 0x4;
-    WTIMER3_TAMR_R  = TIMER_TAMR_TAMR_1_SHOT | TIMER_TAMR_TACDIR;
-    WTIMER3_TAV_R   = 0;
+    WTIMER3_TAMR_R  = TIMER_TAMR_TAMR_PERIOD | TIMER_TAMR_TACDIR;
+    WTIMER3_TAV_R   = 0xFFFFFFFF;
     WTIMER3_CTL_R  |= TIMER_CTL_TAEN;
 
     WTIMER3_CTL_R  &= ~(TIMER_CTL_TBEN);
     WTIMER3_CFG_R   = 0x4;
     WTIMER3_TBMR_R  = TIMER_TBMR_TBMR_1_SHOT | TIMER_TBMR_TBCDIR;
-    WTIMER3_TBV_R   = 0;
+    WTIMER3_TBV_R   = 0xFFFFFFFF;
     WTIMER3_CTL_R  |= TIMER_CTL_TBEN;
 
     //PWM (Motors)
@@ -519,8 +539,11 @@ void initTaskHw(void) {
     mpu_init();
     qmc_init();
     initBme280();
-    nrfInit();
+
     initDshot();
+    uint8_t channel = 1;
+    uint8_t addr[] = {0x11,0x22,0x33,0x44,0x55};
+    initWireless(channel, addr);
 }
 
 float minf(float a, float b) {
@@ -539,8 +562,10 @@ float clampf(float x, float min, float max) {
 
 #define COUNT2SEC .0000000125 //80MHz
 float deltaSeconds(void) {
+    WTIMER3_CTL_R &= ~TIMER_CTL_TAEN;
     uint32_t counts = WTIMER3_TAV_R;
     WTIMER3_TAV_R = 0;
+    WTIMER3_CTL_R |= TIMER_CTL_TAEN;
     return ((float)counts) * COUNT2SEC;
 }
 
@@ -584,17 +609,53 @@ Vec3f sliding_window(Vec3f window[], Vec3f new_data, uint8_t size, uint8_t *wind
     return v;
 }
 
-//converts pitch roll yaw joysticks [-128,127] to [-90,90] (degrees)
-//converts throttle from [-128,127] to [0,100]
-void getSetpoints(float mixed[4], const NRF_Packet *packet) {
-    uint8_t i;
-    int8_t *raws = &(packet->ry);
-    for(i = 0; i < 3; ++i) { mixed[i] = (((float)raws[0] + 128.0f) * 180.0f / 255.0f) - 90.0f; }
-    mixed[3] = (((float)raws[0] + 128.0f) * 20.0f / 255.0f);
+//returns correction
+float pid_update(PidController *pid, float setpoint, float current, float dt) {
+    if (dt < 0.0001f) dt = 0.0001f;
+    float diff = setpoint - current;
+    //proportional
+    float p = pid->kp *diff;
+
+    //integral
+    pid->integral += diff * dt;
+    pid->integral = clampf(pid->integral, PID_INT_MIN, PID_INT_MAX);
+    float i = pid->ki * pid->integral;
+
+    //derivative
+    float d = -pid->kd * (current - pid->prev_diff) / dt;
+        pid->prev_diff = current;
+
+    //combine & return
+    return clampf(p + i + d, CORRECTION_MIN, CORRECTION_MAX);
 }
 
-//takes in the correction values and maps them to motor speeds
-#define CORRECTION_GAIN 1.0f
+void _arm_seq(void) {
+    const uint16_t zeros[4] = {0,0,0,0};
+    uint16_t i;
+    for(i = 0; i < 500; ++i) {
+        setThrottles(zeros);
+        sleep(2);   //2ms
+    }
+}
+
+void _disarm_seq(void) {
+    const uint16_t zeros[4] = {0,0,0,0};
+    setThrottles(zeros);
+    sleep(500);
+}
+
+//converts pitch roll yaw joysticks [-128,127] to [-45] (degrees)
+//converts throttle from [-128,127] to [0,100]
+void getSetpoints(float setpoints[4], const NRF_Packet *packet) {
+    setpoints[PITCH]    = LINEAR_REMAP(packet->pitch, -128.0f, 127.0f, -45.0f, 45.0f);
+    setpoints[ROLL]     = LINEAR_REMAP(packet->roll,  -128.0f, 127.0f, -45.0f, 45.0f);
+    setpoints[YAW]      = LINEAR_REMAP(packet->yaw,   -128.0f, 127.0f, -180.0f, 180.0f);
+    setpoints[THROTTLE] = LINEAR_REMAP(packet->throttle, -128.0f, 127.0f, 0.0f, 100.0f);
+}
+
+//takes in the correction values and maps them to motor speeds [48,2047]
+//Throttle is a base value where the other corrections are applied on top
+//corrections are limited to +/- 100 and the throttle is 0-100
 void mix(uint16_t speeds[4], const float corrections[4]) {
     // Motor mixing:
     /*
@@ -613,9 +674,7 @@ void mix(uint16_t speeds[4], const float corrections[4]) {
     *
     *          Back
     *
-    *          LEFT                       RIGHT
-    *
-    *        Throttle+                    Pitch-
+    *       Throttle+                     Pitch-
     *           ^                           ^
     *           |                           |
     * Yaw-  < --O-- > Yaw +       Roll- < --O-- > Roll+
@@ -623,9 +682,18 @@ void mix(uint16_t speeds[4], const float corrections[4]) {
     *           v                           v
     */
 
+    //throttle needs to be remapped to: [48,2047-max_correction_value*3]
+    float throttle_headroom = 3.0f * ((float)CORRECTION_MAX - (float)CORRECTION_MIN) / 2.0f;
+    float throttle_min = (float)DSHOT_SPEED_MIN + throttle_headroom;
+    float throttle_max = (float)DSHOT_SPEED_MAX - throttle_headroom;
+    float throttle_base = LINEAR_REMAP(corrections[THROTTLE], 0, 100, throttle_min, throttle_max);
 
+    //self clamped by the remapping base to handle for headroom
+    speeds[0] = throttle_base - corrections[PITCH] + corrections[ROLL] - corrections[YAW];
+    speeds[1] = throttle_base - corrections[PITCH] - corrections[ROLL] + corrections[YAW];
+    speeds[2] = throttle_base + corrections[PITCH] + corrections[ROLL] + corrections[YAW];
+    speeds[3] = throttle_base + corrections[PITCH] - corrections[ROLL] - corrections[YAW];
 }
-#undef CORRECTION_GAIN
 
 #define M_BETA   .02f
 #define RAD2DEG  57.2957795131f
@@ -743,40 +811,6 @@ Vec3f IMU_AHRS_update(Quaternion *q_est, const Vec3f *a, const Vec3f *g, float d
 #undef RAD2DEG
 #undef DEG2RAD
 
-//returns correction
-float pid_update(PidController *pid, float setpoint, float current, float dt) {
-    float diff = setpoint - current;
-    //proportional
-    float p = pid->kp *diff;
-
-    //integral
-    pid->integral += diff * dt;
-    float i = clampf(pid->ki * pid->integral, pid->min, pid->max);
-
-    //derivative
-    float d = (diff - pid->prev_diff) / dt * pid->kd;
-    pid->prev_diff = diff;
-
-    //combine & return
-    return clampf(p + i + d, pid->min, pid->max);
-}
-
-void _arm_seq(void) {
-    const uint16_t zeros[4] = {0,0,0,0};
-    uint16_t i;
-    for(i = 0; i < 500; ++i) {
-        setThrottles(zeros);
-        sleep(2);   //2ms
-    }
-}
-
-void _disarm_seq(void) {
-    const uint16_t zeros[4] = {0,0,0,0};
-    setThrottles(zeros);
-    sleep(500);
-}
-
-
 //============================================================================
 // Using for speed (MARG AHRS UPDATE)
 //============================================================================
@@ -816,16 +850,22 @@ void MadgwickQuaternionUpdate(float q[4], float ax, float ay, float az, float gx
     float q4q4 = q4 * q4;
 
     // Normalise accelerometer measurement
-    norm = 1.0f / sqrtf(ax * ax + ay * ay + az * az);
-    ax *= norm;
-    ay *= norm;
-    az *= norm;
+    float an = sqrtf(ax * ax + ay * ay + az * az);
+    if(an > 0.0f) {
+        norm = 1.0f / an;
+        ax *= norm;
+        ay *= norm;
+        az *= norm;
+    }
 
     // Normalise magnetometer measurement
-    norm = 1.0f / sqrtf(mx * mx + my * my + mz * mz);
-    mx *= norm;
-    my *= norm;
-    mz *= norm;
+    float mgn = sqrtf(mx * mx + my * my + mz * mz);
+    if(mgn > 0.0f) {
+        norm = 1.0f / mgn;
+        mx *= norm;
+        my *= norm;
+        mz *= norm;
+    }
 
     // Reference direction of Earth's magnetic field
     _2q1mx = 2.0f * q1 * mx;
@@ -844,12 +884,15 @@ void MadgwickQuaternionUpdate(float q[4], float ax, float ay, float az, float gx
     s2 = _2q4 * (2.0f * q2q4 - _2q1q3 - ax) + _2q1 * (2.0f * q1q2 + _2q3q4 - ay) - 4.0f * q2 * (1.0f - 2.0f * q2q2 - 2.0f * q3q3 - az) + _2bz * q4 * (_2bx * (0.5f - q3q3 - q4q4) + _2bz * (q2q4 - q1q3) - mx) + (_2bx * q3 + _2bz * q1) * (_2bx * (q2q3 - q1q4) + _2bz * (q1q2 + q3q4) - my) + (_2bx * q4 - _4bz * q2) * (_2bx * (q1q3 + q2q4) + _2bz * (0.5f - q2q2 - q3q3) - mz);
     s3 = -_2q1 * (2.0f * q2q4 - _2q1q3 - ax) + _2q4 * (2.0f * q1q2 + _2q3q4 - ay) - 4.0f * q3 * (1.0f - 2.0f * q2q2 - 2.0f * q3q3 - az) + (-_4bx * q3 - _2bz * q1) * (_2bx * (0.5f - q3q3 - q4q4) + _2bz * (q2q4 - q1q3) - mx) + (_2bx * q2 + _2bz * q4) * (_2bx * (q2q3 - q1q4) + _2bz * (q1q2 + q3q4) - my) + (_2bx * q1 - _4bz * q3) * (_2bx * (q1q3 + q2q4) + _2bz * (0.5f - q2q2 - q3q3) - mz);
     s4 = _2q2 * (2.0f * q2q4 - _2q1q3 - ax) + _2q3 * (2.0f * q1q2 + _2q3q4 - ay) + (-_4bx * q4 + _2bz * q2) * (_2bx * (0.5f - q3q3 - q4q4) + _2bz * (q2q4 - q1q3) - mx) + (-_2bx * q1 + _2bz * q3) * (_2bx * (q2q3 - q1q4) + _2bz * (q1q2 + q3q4) - my) + _2bx * q2 * (_2bx * (q1q3 + q2q4) + _2bz * (0.5f - q2q2 - q3q3) - mz);
-    norm = sqrtf(s1 * s1 + s2 * s2 + s3 * s3 + s4 * s4);    // normalise step magnitude
-    norm = 1.0f/norm;
-    s1 *= norm;
-    s2 *= norm;
-    s3 *= norm;
-    s4 *= norm;
+
+    float sn = s1 * s1 + s2 * s2 + s3 * s3 + s4 * s4;
+    if( sn > 0.0f) {
+        norm = 1.0f/sqrtf(sn);
+        s1 *= norm;
+        s2 *= norm;
+        s3 *= norm;
+        s4 *= norm;
+    }
 
     // Compute rate of change of quaternion
     qDot1 = 0.5f * (-q2 * gx - q3 * gy - q4 * gz) - beta * s1;
@@ -862,11 +905,13 @@ void MadgwickQuaternionUpdate(float q[4], float ax, float ay, float az, float gx
     q2 += qDot2 * deltat;
     q3 += qDot3 * deltat;
     q4 += qDot4 * deltat;
-    norm = sqrtf(q1 * q1 + q2 * q2 + q3 * q3 + q4 * q4);    // normalise quaternion
-    norm = 1.0f/norm;
-    q[0] = q1 * norm;
-    q[1] = q2 * norm;
-    q[2] = q3 * norm;
-    q[3] = q4 * norm;
 
+    float qn = q1 * q1 + q2 * q2 + q3 * q3 + q4 * q4;
+    if(qn > 0.0f) {
+        norm = 1.0f/sqrtf(qn);
+        q[0] = q1 * norm;
+        q[1] = q2 * norm;
+        q[2] = q3 * norm;
+        q[3] = q4 * norm;
+    }
 }

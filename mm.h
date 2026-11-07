@@ -15,7 +15,7 @@
 #include <stdbool.h>
 
 #define NUM_SRAM_REGIONS 8
-#define nullptr (void*)0x0
+#define nullptr ((void*)0x0)
 
 //base addresses
 #define FLASH_BASE_ADDR         0x00000000

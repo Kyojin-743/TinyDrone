@@ -147,7 +147,7 @@ void nrfCsnDisable();
 
 uint8_t nrfReadReg(uint8_t reg);
 void nrfWriteReg(uint8_t reg, uint8_t data);
-void nrfWriteRegMultBytes(uint8_t reg, uint8_t *data, uint8_t size);
+void nrfWriteRegMultBytes(uint8_t reg, const uint8_t *data, uint8_t size);
 void nrfReadRegMultBytes(uint8_t reg, uint8_t *data, uint8_t size);
 
 void nrfWriteCommand(uint8_t command);
@@ -155,9 +155,10 @@ void nrfWriteCommand(uint8_t command);
 void nrfWriteTxPayload(uint8_t *data);
 void nrfReadRxPayload(uint8_t *data);
 
-void nrfSetTxMode(uint8_t channel, uint8_t *txAdd);
-void nrfSetRxMode(uint8_t channel, uint8_t *rxAdd);
-void nrfQuickRxMode();
+void nrfConfigureTx(uint8_t channel, const uint8_t *txAdd);
+void nrfConfigureRx(uint8_t channel, const uint8_t *rxAdd);
+void nrfSetRxMode(void);
+void nrfSetTxMode(void);
 
 void nrfInit();
 void nrfReset();
