@@ -1,0 +1,3 @@
+[submodule "Mainboard"]
+	path = Mainboard
+	url = git@github.com:Kyojin-743/TinyDrone-FlightController.git
