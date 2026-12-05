@@ -4,8 +4,8 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include "kernel.h"
-#include "mm.h"
+#include <kernel.h>
+#include <mm.h>
 
 //-----------------------------------------------------------------------------
 // Pre-Processor Macros and Defines

@@ -14,14 +14,14 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "tm4c123gh6pm.h"
+#include <tm4c123gh6pm.h>
 
-#include "asm.h"
-#include "shell.h"
-#include "mm.h"
-#include "kernel.h"
-#include "tasks.h"
-#include "nvic.h"
+#include <asm.h>
+#include <shell.h>
+#include <mm.h>
+#include <kernel.h>
+#include <tasks.h>
+#include <nvic.h>
 
 extern void setThrottles(const uint16_t throttles[4]);
 
@@ -250,7 +250,8 @@ void systickIsr(void)
     return;
 }
 
-__attribute__((naked)) void pendSvIsr(void)
+__attribute__((naked)) 
+void pendSvIsr(void)
 {
     pushHwRegs();
     tcb[taskCurrent].sp = getPsp();

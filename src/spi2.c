@@ -21,10 +21,9 @@
 //-----------------------------------------------------------------------------
 
 #include <stdint.h>
-#include <stdbool.h>
-#include "tm4c123gh6pm.h"
-#include "spi2.h"
-#include "gpio.h"
+#include <tm4c123gh6pm.h>
+#include <spi2.h>
+#include <inc/gpio.h>
 
 // Pins
 #define SSI2CLK PORTB,4     // Clock

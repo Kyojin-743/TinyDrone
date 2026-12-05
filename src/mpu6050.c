@@ -8,8 +8,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#include "mpu6050.h"
-#include "i2c1.h"
+#include <mpu6050.h>
+#include <i2c1.h>
 
 //TODO: Add timeout for i2c so if no resp -> can err out (atm always resolves true or inf loop)
 bool mpu_writeReg(uint8_t reg, uint8_t data) {

@@ -14,9 +14,9 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "tm4c123gh6pm.h"
-#include "mm.h"
-#include "kernel.h"
+#include <tm4c123gh6pm.h>
+#include <mm.h>
+#include <kernel.h>
 
 //-----------------------------------------------------------------------------
 // MMU Defines and MMU Variables
@@ -185,7 +185,7 @@ bool getHeapEntry(uint8_t ofs, uint8_t* task, uint32_t* base, uint32_t* size)
         return (*task != MAX_TASKS);
 }
 
-inline uint16_t ceil512(uint16_t size_bytes)
+uint16_t ceil512(uint16_t size_bytes)
 {
     return (size_bytes/512)*512 + ((bool)(size_bytes%512))*512;
 }

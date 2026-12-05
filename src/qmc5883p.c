@@ -4,11 +4,11 @@
  *  Created on: Mar 24, 2026
  *      Author: kyojin
  */
-#include "qmc5883p.h"
+#include <qmc5883p.h>
 #include <stdint.h>
 #include <stdbool.h>
-#include "i2c1.h"
-#include "wait.h"
+#include <i2c1.h>
+#include <wait.h>
 
 bool qmc_verify(void) {
     uint8_t id = readI2c1Register(QMC5883P_ADDR, QMC5883P_CHIPID_R);

@@ -15,10 +15,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdarg.h>
-#include "tm4c123gh6pm.h"
-#include "clock.h"
-#include "uart0.h"
-#include "shell.h"
+#include <uart0.h>
+#include <shell.h>
 
 //-----------------------------------------------------------------------------
 // SHELL Defines and SHELL Variables

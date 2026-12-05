@@ -13,16 +13,14 @@
 // Device includes, defines, and assembler directives
 //-----------------------------------------------------------------------------
 
-#include "tm4c123gh6pm.h"
-#include "clock.h"
-#include "gpio.h"
-#include "uart0.h"
-#include "wait.h"
-#include "mm.h"
-#include "kernel.h"
-#include "faults.h"
-#include "tasks.h"
-#include "shell.h"
+#include <tm4c123gh6pm.h>
+#include <clock.h>
+#include <inc/gpio.h>
+#include <uart0.h>
+#include <mm.h>
+#include <kernel.h>
+#include <tasks.h>
+#include <shell.h>
 
 #define HEARTBEAT PORTF,3
 

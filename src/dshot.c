@@ -1,11 +1,11 @@
 
 #include <stdbool.h>
-#include <gpio.h>
+#include <inc/gpio.h>
 #include <nvic.h>
 
 #define DSHOT_150
-#include "dshot.h"
-#include "tm4c123gh6pm.h"
+#include <dshot.h>
+#include <tm4c123gh6pm.h>
 
 
 #define DSHOT0A  PORTC,4

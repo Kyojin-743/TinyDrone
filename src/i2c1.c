@@ -18,9 +18,9 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include "tm4c123gh6pm.h"
-#include "gpio.h"
-#include "i2c1.h"
+#include <tm4c123gh6pm.h>
+#include <inc/gpio.h>
+#include <i2c1.h>
 
 // Pins
 #define I2C1SCL PORTA,6

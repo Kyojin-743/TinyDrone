@@ -35,34 +35,31 @@
 //C-Std Lib.
 #include <stdint.h>
 #include <stdbool.h>
-#include <stdlib.h>
 #include <math.h>
 
 //TM4C-Core
-#include "tm4c123gh6pm.h"
-#include "wait.h"
-#include "asm.h"
+#include <tm4c123gh6pm.h>
+#include <wait.h>
 
 //TM4C-Peripheral drivers
-#include "nvic.h"
-#include "uart0.h"
-#include "gpio.h"
-#include "i2c1.h"
-#include "spi2.h"
+#include <uart0.h>
+#include <inc/gpio.h>
+#include <i2c1.h>
+#include <spi2.h>
 
 //Device Drivers
-#include "shell.h"
-#include "kernel.h"
-#include "tasks.h"
-#include "nrf24l01.h"
-#include "mpu6050.h"
-#include "quaternion.h"
-#include "qmc5883p.h"
-#include "bme280.h"
+#include <shell.h>
+#include <kernel.h>
+#include <tasks.h>
+#include <nrf24l01.h>
+#include <mpu6050.h>
+#include <quaternion.h>
+#include <qmc5883p.h>
+#include <bme280.h>
 
 //Drone Libraries
-#include "dshot.h"
-#include "wireless.h"
+#include <dshot.h>
+#include <wireless.h>
 
 #define DEBUG_SERIAL_PRINTING 1
 

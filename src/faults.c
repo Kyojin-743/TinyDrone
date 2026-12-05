@@ -13,12 +13,12 @@
 //-----------------------------------------------------------------------------
 
 #include <stdint.h>
-#include "tm4c123gh6pm.h"
-#include "faults.h"
-#include "uart0.h"
-#include "shell.h"
-#include "asm.h"
-#include "kernel.h"
+#include <tm4c123gh6pm.h>
+#include <faults.h>
+#include <uart0.h>
+#include <shell.h>
+#include <asm.h>
+#include <kernel.h>
 
 //-----------------------------------------------------------------------------
 // Subroutines

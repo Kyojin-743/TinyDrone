@@ -2,11 +2,9 @@
 //C-Std Lib.
 #include <stdint.h>
 #include <stdbool.h>
-#include <stdlib.h>
-#include <math.h>
 
-#include "nrf24l01.h"
-#include "wireless.h"
+#include <nrf24l01.h>
+#include <wireless.h>
 
 void initWireless(uint8_t channel, const uint8_t address[5]) {
     nrfInit();

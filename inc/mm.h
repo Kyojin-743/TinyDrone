@@ -85,7 +85,7 @@ void initHeap();
 void* mallocHeap(uint32_t size_in_bytes);
 void* srBase(uint8_t sr);
 
-inline uint16_t ceil512(uint16_t size_bytes);
+uint16_t ceil512(uint16_t size_bytes);
 inline uint16_t srSize(uint8_t sr);
 inline bool isFree(uint8_t sr);
 inline bool islocked(uint8_t sr);

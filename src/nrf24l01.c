@@ -23,13 +23,10 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include "tm4c123gh6pm.h"
-#include "wait.h"
-#include "gpio.h"
-#include "nvic.h"
-#include "Spi2.h"
-#include "uart0.h"
-#include "nrf24l01.h"
+#include <wait.h>
+#include <inc/gpio.h>
+#include <Spi2.h>
+#include <nrf24l01.h>
 
 // Pins
 #define CE              PORTA,2

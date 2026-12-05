@@ -16,17 +16,9 @@
 // Device includes, defines, and assembler directives
 //-----------------------------------------------------------------------------
 
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#include <stdbool.h>
-#include "tm4c123gh6pm.h"
-#include "gpio.h"
-#include "clock.h"
-#include "wait.h"
-#include "uart0.h"
-#include "i2c1.h"
-#include "bme280.h"
+#include <uart0.h>
+#include <i2c1.h>
+#include <bme280.h>
 
 //-----------------------------------------------------------------------------
 // Global variables
@@ -108,7 +100,7 @@ static float getTFine(int32_t tempAdc, const BmeCalibrationParams *params) {
     return var1 * ((float)params->digT3) + var2;
 }
 
-// Compensated temperature in °C
+// Compensated temperature in ï¿½C
 static float compensateTemp(float t_fine) {
     return t_fine / 5120.0f;
 }
@@ -172,7 +164,7 @@ void getBmeData(float *tempC, float *pres, float *hum, BmeCalibrationParams *par
     float t_fine = getTFine(tempAdc, params);
 
     // Convert to physical values
-    *tempC = compensateTemp(t_fine);                            // °C
+    *tempC = compensateTemp(t_fine);                            // ï¿½C
     *pres  = compensatePres(presAdc, t_fine, params) / 100.0f;  // hPa (Pa / 100)
     *hum   = compensateHum(humAdc, t_fine, params);             // %RH
 }

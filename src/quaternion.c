@@ -4,7 +4,7 @@
  *  Created on: Mar 24, 2026
  *      Author: kyojin
  */
-#include "quaternion.h"
+#include <quaternion.h>
 #include <math.h>
 
 float inv_sqrt(float number )

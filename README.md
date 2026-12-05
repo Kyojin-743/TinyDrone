@@ -24,5 +24,4 @@ Cloning: `git clone --recurse-submodules https://github.com/Kyojin-743/TinyDrone
 - Madgwick_Filter - bjohnsonfl:
   - [madgwickFilter.c](https://github.com/bjohnsonfl/Madgwick_Filter/blob/master/madgwickFilter.c)
   - Using for fast-computation of the marg ahrs update
-  - see my TM4C-Modules/9dof repo to see my SLOW easier to understand version:
-  - [main.c](https://github.com/Kyojin-743/TM4C-Modules/blob/main/9dof/main.c)
+    - see my TM4C-Modules/9dof repo to see my SLOW easier to understand version: [main.c](https://github.com/Kyojin-743/TM4C-Modules/blob/main/9dof/main.c)
